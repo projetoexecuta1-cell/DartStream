@@ -1,11 +1,20 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+#include <cstring>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+
+using Microsoft::WRL::ComPtr;
 
 namespace {
 constexpr wchar_t kClassName[] = L"DartStreamMainWindow";
 constexpr UINT_PTR kPreviewTimer = 1;
-constexpr UINT kPreviewIntervalMs = 100; // Prototype target: 10 preview updates/second.
+constexpr UINT kPreviewIntervalMs = 100;
 constexpr int ID_START = 101;
 constexpr int ID_STOP = 102;
 constexpr int ID_CLEAR = 103;
@@ -15,6 +24,13 @@ HWND g_preview = nullptr;
 HWND g_status = nullptr;
 HBITMAP g_capture = nullptr;
 bool g_running = false;
+
+ComPtr<ID3D11Device> g_device;
+ComPtr<ID3D11DeviceContext> g_context;
+ComPtr<IDXGIOutputDuplication> g_duplication;
+ComPtr<ID3D11Texture2D> g_staging;
+UINT g_frameWidth = 0;
+UINT g_frameHeight = 0;
 
 void SetFont(HWND control) {
     if (control && g_font) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
@@ -36,56 +52,150 @@ HWND Button(HWND parent, const wchar_t* text, int id, int x, int y, int w, int h
 void SetStatus(const wchar_t* text) {
     if (g_status) SetWindowTextW(g_status, text);
 }
-void ClearCapture() {
+void ClearBitmap() {
     if (g_capture) {
         DeleteObject(g_capture);
         g_capture = nullptr;
     }
     if (g_preview) InvalidateRect(g_preview, nullptr, TRUE);
 }
+void ShutdownCapture() {
+    if (g_context) g_context->Flush();
+    g_staging.Reset();
+    g_duplication.Reset();
+    g_context.Reset();
+    g_device.Reset();
+    g_frameWidth = 0;
+    g_frameHeight = 0;
+}
+HRESULT InitializeCapture() {
+    ShutdownCapture();
+
+    ComPtr<IDXGIFactory1> factory;
+    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) return hr;
+
+    ComPtr<IDXGIAdapter1> adapter;
+    hr = factory->EnumAdapters1(0, &adapter);
+    if (FAILED(hr)) return hr;
+
+    D3D_FEATURE_LEVEL obtained{};
+    const D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
+    };
+    hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels),
+        D3D11_SDK_VERSION, &g_device, &obtained, &g_context);
+    if (hr == E_INVALIDARG) {
+        const D3D_FEATURE_LEVEL fallback[] = {
+            D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
+        };
+        hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, fallback, ARRAYSIZE(fallback),
+            D3D11_SDK_VERSION, &g_device, &obtained, &g_context);
+    }
+    if (FAILED(hr)) {
+        ShutdownCapture();
+        return hr;
+    }
+
+    ComPtr<IDXGIOutput> output;
+    hr = adapter->EnumOutputs(0, &output);
+    if (FAILED(hr)) {
+        ShutdownCapture();
+        return hr;
+    }
+    ComPtr<IDXGIOutput1> output1;
+    hr = output.As(&output1);
+    if (FAILED(hr)) {
+        ShutdownCapture();
+        return hr;
+    }
+    hr = output1->DuplicateOutput(g_device.Get(), &g_duplication);
+    if (FAILED(hr)) {
+        ShutdownCapture();
+        return hr;
+    }
+
+    DXGI_OUTDUPL_DESC duplicationDesc{};
+    g_duplication->GetDesc(&duplicationDesc);
+    g_frameWidth = duplicationDesc.ModeDesc.Width;
+    g_frameHeight = duplicationDesc.ModeDesc.Height;
+    if (!g_frameWidth || !g_frameHeight) {
+        ShutdownCapture();
+        return E_FAIL;
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = g_frameWidth;
+    desc.Height = g_frameHeight;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = duplicationDesc.ModeDesc.Format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    hr = g_device->CreateTexture2D(&desc, nullptr, &g_staging);
+    if (FAILED(hr)) ShutdownCapture();
+    return hr;
+}
+bool CaptureFrame() {
+    if (!g_duplication || !g_context || !g_staging) return false;
+
+    DXGI_OUTDUPL_FRAME_INFO frameInfo{};
+    ComPtr<IDXGIResource> resource;
+    HRESULT hr = g_duplication->AcquireNextFrame(0, &frameInfo, &resource);
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) return true;
+    if (hr == DXGI_ERROR_ACCESS_LOST) {
+        hr = InitializeCapture();
+        return SUCCEEDED(hr);
+    }
+    if (FAILED(hr)) return false;
+
+    ComPtr<ID3D11Texture2D> desktopTexture;
+    hr = resource.As(&desktopTexture);
+    if (SUCCEEDED(hr)) {
+        g_context->CopyResource(g_staging.Get(), desktopTexture.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        hr = g_context->Map(g_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (SUCCEEDED(hr)) {
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = static_cast<LONG>(g_frameWidth);
+            info.bmiHeader.biHeight = -static_cast<LONG>(g_frameHeight);
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+
+            void* pixels = nullptr;
+            HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS,
+                &pixels, nullptr, 0);
+            if (bitmap && pixels) {
+                const size_t rowBytes = static_cast<size_t>(g_frameWidth) * 4;
+                for (UINT y = 0; y < g_frameHeight; ++y) {
+                    std::memcpy(static_cast<BYTE*>(pixels) + y * rowBytes,
+                        static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch,
+                        rowBytes);
+                }
+                if (g_capture) DeleteObject(g_capture);
+                g_capture = bitmap;
+                if (g_preview) InvalidateRect(g_preview, nullptr, FALSE);
+            } else {
+                if (bitmap) DeleteObject(bitmap);
+                hr = E_OUTOFMEMORY;
+            }
+            g_context->Unmap(g_staging.Get(), 0);
+        }
+    }
+
+    g_duplication->ReleaseFrame();
+    return SUCCEEDED(hr);
+}
 void StopPreview(HWND owner) {
     if (g_running) KillTimer(owner, kPreviewTimer);
     g_running = false;
-}
-bool CapturePreviewFrame() {
-    if (!g_preview || !IsWindow(g_preview)) return false;
-    RECT rc{};
-    GetClientRect(g_preview, &rc);
-    const int width = rc.right - rc.left;
-    const int height = rc.bottom - rc.top;
-    if (width <= 0 || height <= 0) return false;
-
-    HDC screen = GetDC(nullptr);
-    if (!screen) return false;
-    HDC memory = CreateCompatibleDC(screen);
-    if (!memory) {
-        ReleaseDC(nullptr, screen);
-        return false;
-    }
-    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
-    if (!bitmap) {
-        DeleteDC(memory);
-        ReleaseDC(nullptr, screen);
-        return false;
-    }
-    HGDIOBJ previous = SelectObject(memory, bitmap);
-    const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-    const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-    SetStretchBltMode(memory, COLORONCOLOR);
-    const BOOL ok = StretchBlt(memory, 0, 0, width, height,
-        screen, 0, 0, screenWidth, screenHeight, SRCCOPY);
-    SelectObject(memory, previous);
-    DeleteDC(memory);
-    ReleaseDC(nullptr, screen);
-
-    if (!ok) {
-        DeleteObject(bitmap);
-        return false;
-    }
-    if (g_capture) DeleteObject(g_capture);
-    g_capture = bitmap;
-    InvalidateRect(g_preview, nullptr, FALSE);
-    return true;
+    ShutdownCapture();
 }
 LRESULT CALLBACK PreviewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_PAINT) {
@@ -143,17 +253,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Button(hwnd, L"Iniciar gravação", 203, 610, 430, 250, 36, false);
         Button(hwnd, L"Iniciar transmissão", 204, 610, 474, 250, 36, false);
         g_status = Label(hwnd,
-            L"Prévia experimental por captura GDI em baixa frequência. Sem gravação ou transmissão.",
+            L"Captura contínua via DXGI Desktop Duplication. Sem gravação ou transmissão.",
             20, 535, 870, 32);
-        // Exclude this window from supported desktop-capture paths where Windows honors the flag.
         SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         return 0;
     }
     case WM_TIMER:
         if (wp == kPreviewTimer && g_running) {
-            if (!CapturePreviewFrame()) {
+            if (!CaptureFrame()) {
                 StopPreview(hwnd);
-                SetStatus(L"Falha na captura. A prévia foi interrompida.");
+                SetStatus(L"Falha na captura. Verifique suporte da GPU, sessão e monitor.");
             }
             return 0;
         }
@@ -161,12 +270,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (LOWORD(wp) == ID_START) {
             if (!g_running) {
+                HRESULT hr = InitializeCapture();
+                if (FAILED(hr)) {
+                    SetStatus(L"DXGI Desktop Duplication indisponível neste dispositivo/sessão.");
+                    return 0;
+                }
                 g_running = SetTimer(hwnd, kPreviewTimer, kPreviewIntervalMs, nullptr) != 0;
                 if (g_running) {
-                    CapturePreviewFrame();
-                    SetStatus(L"Prévia contínua ativa (alvo experimental: 10 FPS). Não é o encoder final.");
+                    CaptureFrame();
+                    SetStatus(L"Prévia DXGI ativa. Protótipo a 10 atualizações/s; não é o encoder final.");
                 } else {
-                    SetStatus(L"Não foi possível iniciar o temporizador de captura.");
+                    ShutdownCapture();
+                    SetStatus(L"Não foi possível iniciar o temporizador.");
                 }
             }
             return 0;
@@ -178,17 +293,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (LOWORD(wp) == ID_CLEAR) {
             StopPreview(hwnd);
-            ClearCapture();
+            ClearBitmap();
             SetStatus(L"Prévia limpa e interrompida.");
             return 0;
         }
         return 0;
-    case WM_SIZE:
-        if (g_preview) InvalidateRect(g_preview, nullptr, TRUE);
-        return 0;
     case WM_DESTROY:
         StopPreview(hwnd);
-        ClearCapture();
+        ClearBitmap();
         if (g_font) DeleteObject(g_font);
         PostQuitMessage(0);
         return 0;
