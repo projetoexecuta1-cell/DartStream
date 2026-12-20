@@ -1,0 +1,37 @@
+# Build
+/build/
+/out/
+/cmake-build-*/
+/build-*/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Generated binaries
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.ilk
+
+# Qt / CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+
+# Logs and temporary data
+*.log
+*.tmp
+*.bak
+
+# Local secrets and settings
+.env
+*.secret
+local-settings.json
