@@ -89,7 +89,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
         Label(hwnd,L"DARTSTREAM  |  PAINEL COMPACTO",20,18,500,28);
         Label(hwnd,L"PRE-VISUALIZACAO",20,62,560,22);
-        g_preview=CreateWindowExW(WS_EX_CLIENTEDGE,kClassName,L"",WS_CHILD|WS_VISIBLE,
+        g_preview=CreateWindowExW(WS_EX_CLIENTEDGE,L"DartStreamPreview",L"",WS_CHILD|WS_VISIBLE,
             20,90,560,360,hwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
         Button(hwnd,L"Capturar tela (teste)",ID_CAPTURE,20,462,270,36);
         Button(hwnd,L"Limpar prévia",ID_CLEAR,300,462,160,36);
