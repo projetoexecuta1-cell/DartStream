@@ -2,45 +2,53 @@
 
 ## Estado atual
 
-A fundação contém uma janela Win32 nativa compilada no GitHub Actions para Windows x64. Não existe ainda motor de captura, áudio, codificação, gravação ou transmissão integrado.
+A fundação contém uma janela Win32 nativa compilada no GitHub Actions para Windows x64 e uma captura estática experimental por clique. Ainda não existe captura contínua, áudio, codificação, gravação ou transmissão integrada.
 
-## Princípios de engenharia
+## Princípios
 
-1. Priorizar funcionamento previsível em PCs com 8 GB de RAM.
-2. Não inicializar dispositivos ou fontes antes de serem solicitados.
-3. Separar interface, captura, áudio, codificação, gravação e transmissão.
-4. Evitar cópias desnecessárias de frames e filas grandes.
-5. Permitir desligar a pré-visualização.
-6. Medir o consumo real em máquinas modestas antes de definir limites ou prometer desempenho.
+1. Construir um aplicativo próprio e pequeno; OBS é referência funcional, não dependência.
+2. Priorizar PCs modestos, inicialmente Windows 10/11 x64 com 8 GB de RAM.
+3. Não iniciar dispositivos ou fontes até serem solicitados.
+4. Separar interface, captura, áudio, codificação, gravação e transporte.
+5. Evitar cópias de frames, conversões de cor e filas desnecessárias.
+6. Permitir desligar o preview.
+7. Preferir APIs nativas e dependências pequenas.
+8. Medir desempenho em hardware real; não prometer compatibilidade universal.
 
-## Componentes previstos
+## Arquitetura proposta
 
-- `app/`: ciclo de vida da aplicação.
-- `ui/`: interface compacta Win32.
-- `capture/`: captura de tela, janela e câmera.
-- `audio/`: captura e mixagem de áudio.
-- `media/`: composição e codificação.
-- `streaming/`: RTMP, reconexão e perfis.
-- `recording/`: gravação MKV.
-- `scenes/`: cenas, fontes e transições.
-- `settings/`: configurações e persistência.
-- `diagnostics/`: diagnóstico e telemetria local opt-in não prevista; logs somente de erro.
-- `tests/`: testes automatizados e de integração.
+- `app/`: ciclo de vida.
+- `ui/`: Win32.
+- `capture/`: Windows Graphics Capture / Desktop Duplication e câmera.
+- `audio/`: WASAPI.
+- `media/`: buffers, conversão de formato e composição mínima.
+- `encoder/`: Media Foundation quando suportado; fallback de software controlado.
+- `streaming/`: transporte RTMP, reconexão e perfis.
+- `recording/`: mux e gravação MKV.
+- `scenes/`: fontes, layout e transições simples.
+- `settings/`: configurações locais.
+- `diagnostics/`: detecção de hardware e logs locais de erro.
+- `tests/`: testes unitários, integração e hardware.
 
-## Decisão do motor de mídia
+## Estratégia de compatibilidade
 
-A escolha final entre libobs e componentes nativos/FFmpeg será feita após um protótipo de integração compilável. Critérios: suporte de captura e codificação, dependências distribuíveis, licença, manutenção, consumo e compatibilidade com Windows 10/11. Não anunciar recursos antes de sua integração e teste.
+- Detectar versão do Windows, resolução, dispositivos, codecs e encoder disponível.
+- Usar codificação por hardware quando funcional e validada.
+- Não presumir que toda GPU tenha encoder compatível.
+- Fallback de software com resolução/FPS/bitrate reduzidos, se a CPU suportar.
+- Se não houver capacidade suficiente, informar o usuário e impedir configuração inviável em vez de travar o PC.
+- Começar com 720p/30 FPS e um único destino RTMP.
 
-## Perfis iniciais
+## Ordem de implementação
 
-- Horizontal: 1280×720 a 30 FPS.
-- Vertical: 720×1280 a 30 FPS.
-- Áudio: alvo inicial de 128 kbps, sujeito ao encoder e à plataforma.
+1. Captura contínua de tela e preview.
+2. WASAPI: microfone e áudio do sistema.
+3. Codificação H.264 e validação de hardware/software.
+4. Gravação MKV.
+5. Saída RTMP.
+6. Cenas, webcams, imagens, vídeos e textos.
+7. Ajuste adaptativo de qualidade e diagnóstico.
 
-## Atualização
+## Segurança e atualização
 
-O aplicativo deverá consultar GitHub Releases sob comando do usuário. Download e instalação exigirão confirmação e preservação de configurações e cenas.
-
-## Validação
-
-Testar Windows 10/11 x64, captura de tela/janela, webcams, áudio, cenas, RTMP, MKV, recuperação após falha, instalação e versão portátil. Incluir testes numa máquina de 8 GB de RAM e registrar CPU, RAM, GPU, encoder, resolução, FPS e frames perdidos.
+Chaves RTMP nunca devem aparecer nos logs. Armazenamento persistente será opcional e protegido pelo Windows. Atualizações serão manuais, com confirmação, e preservarão cenas e configurações. Não iniciar live automaticamente após crash.
