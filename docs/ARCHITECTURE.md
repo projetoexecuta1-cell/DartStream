@@ -1,51 +1,46 @@
-# Arquitetura inicial do DartStream
+# Arquitetura do DartStream
 
-## 1. Princípios
+## Estado atual
 
-1. Usar libobs como motor de mídia; não reimplementar captura, composição ou codificação.
-2. Manter a interface separada do motor de mídia.
-3. Inicializar fontes somente quando necessárias.
-4. Evitar processamento de fontes ocultas/inativas quando o libobs e a fonte permitirem.
-5. Medir CPU, RAM e estabilidade em máquinas reais antes de declarar metas de desempenho.
+A fundação contém uma janela Win32 nativa compilada no GitHub Actions para Windows x64. Não existe ainda motor de captura, áudio, codificação, gravação ou transmissão integrado.
 
-## 2. Componentes previstos
+## Princípios de engenharia
 
-- `app/`: inicialização e ciclo de vida.
-- `ui/`: janela principal e controles Qt.
-- `engine/`: integração com libobs.
+1. Priorizar funcionamento previsível em PCs com 8 GB de RAM.
+2. Não inicializar dispositivos ou fontes antes de serem solicitados.
+3. Separar interface, captura, áudio, codificação, gravação e transmissão.
+4. Evitar cópias desnecessárias de frames e filas grandes.
+5. Permitir desligar a pré-visualização.
+6. Medir o consumo real em máquinas modestas antes de definir limites ou prometer desempenho.
+
+## Componentes previstos
+
+- `app/`: ciclo de vida da aplicação.
+- `ui/`: interface compacta Win32.
+- `capture/`: captura de tela, janela e câmera.
+- `audio/`: captura e mixagem de áudio.
+- `media/`: composição e codificação.
+- `streaming/`: RTMP, reconexão e perfis.
+- `recording/`: gravação MKV.
 - `scenes/`: cenas, fontes e transições.
-- `audio/`: dispositivos, mixagem e filtros.
-- `streaming/`: perfis RTMP, conexão e reconexão.
-- `recording/`: gravação MKV e controle de pausa.
 - `settings/`: configurações e persistência.
-- `diagnostics/`: diagnóstico de hardware e desempenho.
-- `resources/`: ícones, temas e recursos.
+- `diagnostics/`: diagnóstico e telemetria local opt-in não prevista; logs somente de erro.
 - `tests/`: testes automatizados e de integração.
-- `installer/`: empacotamento Windows.
 
-## 3. Interface e execução
+## Decisão do motor de mídia
 
-A janela principal seguirá o Modelo A (compacto), com pré-visualização visível e opção de ocultá-la. A interface deverá permitir preparar cenas sem iniciar transmissão. O motor libobs será inicializado de forma controlada e as fontes pesadas serão ativadas sob demanda.
+A escolha final entre libobs e componentes nativos/FFmpeg será feita após um protótipo de integração compilável. Critérios: suporte de captura e codificação, dependências distribuíveis, licença, manutenção, consumo e compatibilidade com Windows 10/11. Não anunciar recursos antes de sua integração e teste.
 
-## 4. Perfis de vídeo iniciais
+## Perfis iniciais
 
 - Horizontal: 1280×720 a 30 FPS.
 - Vertical: 720×1280 a 30 FPS.
-- Áudio: configuração inicial de 128 kbps, sujeita a validação conforme o encoder e o destino.
+- Áudio: alvo inicial de 128 kbps, sujeito ao encoder e à plataforma.
 
-## 5. Atualizações
+## Atualização
 
-O aplicativo consultará GitHub Releases quando o usuário solicitar. O download e a instalação exigirão confirmação. O atualizador deverá preservar configurações e cenas e validar o pacote antes de substituir a instalação.
+O aplicativo deverá consultar GitHub Releases sob comando do usuário. Download e instalação exigirão confirmação e preservação de configurações e cenas.
 
-## 6. Segurança
+## Validação
 
-- Chaves RTMP não devem aparecer em logs.
-- O armazenamento de chaves deverá ser opcional e protegido pelo Windows.
-- Nenhuma transmissão será iniciada automaticamente após crash recovery.
-- Logs devem conter apenas informações necessárias para diagnóstico.
-
-## 7. Critérios de validação
-
-Antes de uma versão ser considerada pronta, testar em Windows 10/11 x64, incluindo captura de tela e janela, webcams, áudio, cenas, RTMP, gravação MKV, recuperação após falha, instalação, versão portátil e uso em computador com 8 GB de RAM.
-
-As metas de consumo de memória e CPU serão medidas, não presumidas.
+Testar Windows 10/11 x64, captura de tela/janela, webcams, áudio, cenas, RTMP, MKV, recuperação após falha, instalação e versão portátil. Incluir testes numa máquina de 8 GB de RAM e registrar CPU, RAM, GPU, encoder, resolução, FPS e frames perdidos.
