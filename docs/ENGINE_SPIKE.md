@@ -1,73 +1,61 @@
-# Motor de mídia — avaliação de integração
+# Plano do motor de mídia leve
 
-**Status:** decisão técnica preliminar; nenhuma integração foi feita ainda.  
-**Data:** 2026-12-20
+**Decisão:** não usar libobs como motor principal. O OBS será apenas referência de funcionalidades. O DartStream terá um motor próprio, reduzido ao necessário.
 
-## Decisão
+## Objetivo realista
 
-Manter a interface do DartStream em Win32/C++ e usar o **libobs** como candidato principal para o motor de mídia. Não migrar a interface para Qt neste momento.
+Construir um aplicativo funcional para uma faixa definida de computadores Windows, com baixo consumo e comportamento previsível. “Qualquer PC” não é uma especificação testável: versões do Windows, drivers, CPU, GPU e codecs variam. O primeiro alvo é Windows 10/11 x64, com 8 GB de RAM, sujeito a validação.
 
-A escolha é adequada ao escopo porque o DartStream precisa de captura, composição de cenas, fontes, áudio, codificação e saída RTMP. Reimplementar esses subsistemas com APIs avulsas aumentaria muito o prazo e a superfície de bugs.
+## Componentes propostos
 
-## O que foi verificado
+| Função | Tecnologia candidata |
+|---|---|
+| Interface | Win32 |
+| Captura de tela | Windows Graphics Capture / Desktop Duplication |
+| Áudio | WASAPI |
+| Codificação | Media Foundation, quando compatível |
+| Fallback | Encoder de software com perfil econômico |
+| Gravação | MKV por muxer enxuto |
+| Transmissão | RTMP por componente pequeno e auditado |
 
-- O projeto OBS mantém o libobs como biblioteca compartilhada C/C++ e o expõe como alvo CMake `OBS::libobs`.
-- O CMake atual do OBS requer CMake 3.28 ou superior (na linha principal consultada).
-- O libobs atual declara dependências como FFmpeg 8, SIMDe, Threads, ZLIB, uthash e jansson; no Windows também há dependências específicas como w32-pthreads.
-- O frontend completo do OBS é uma camada separada e exige Qt. Isso não significa que o DartStream precise adotar Qt para consumir libobs.
-- A documentação oficial do OBS descreve uma cadeia de build Windows com Visual Studio 2022, Windows SDK, CMake, Git e dependências pré-compiladas. Portanto, o build atual do DartStream, que só compila um executável Win32 com CMake 3.21, não é suficiente para integrar libobs diretamente.
+A seleção final depende de prova de funcionamento, suporte do Windows, licenças, tamanho de distribuição e desempenho. Não adicionar FFmpeg ou outra biblioteca ampla por conveniência sem medir o custo e avaliar a licença.
 
-## Consequências
+## Prova de conceito — ordem obrigatória
 
-1. A integração deve ser feita sem o frontend do OBS e sem Qt, preservando a interface Win32.
-2. Será necessário compilar/obter uma distribuição reproduzível de libobs, seus headers, módulos e dependências de runtime.
-3. O executável sozinho não será suficiente: a distribuição deverá incluir as DLLs e módulos necessários, com os caminhos de busca configurados corretamente.
-4. A seleção e o empacotamento de módulos de captura, renderização e codificação precisam ser testados no Windows real.
-5. O licenciamento de cada componente distribuído deverá ser auditado antes de publicar instaladores.
+### 1. Captura contínua
+- Capturar um monitor continuamente.
+- Exibir frames no preview.
+- Tratar redimensionamento, mudança de resolução, bloqueio e desconexão.
+- Evitar cópias e conversões de pixel desnecessárias.
+- Medir CPU, RAM, GPU, FPS e frames perdidos.
 
-## Plano de prova de conceito
+### 2. Áudio
+- Capturar microfone e áudio do sistema por WASAPI.
+- Controles de volume e mute.
+- Tratar troca/desconexão de dispositivos.
 
-### Etapa 1 — prova de build
-- Fixar uma versão/tag específica do OBS, em vez de acompanhar `master`.
-- Preparar um build Windows x64 reproduzível do núcleo libobs, desativando frontend e recursos não necessários quando a configuração upstream permitir.
-- Produzir artefato de CI contendo biblioteca, headers de desenvolvimento e runtime mínimo.
-- Registrar tamanho do pacote, tempo de build e dependências carregadas.
+### 3. Codificação
+- Detectar encoder H.264 de hardware via Media Foundation.
+- Testar Intel, AMD e NVIDIA quando disponíveis.
+- Testar fallback de software em CPU antiga.
+- Definir perfis econômicos; não presumir que software H.264 em 720p/30 seja viável em todo processador antigo.
 
-### Etapa 2 — inicialização no DartStream
-- Ligar o DartStream a `OBS::libobs` por CMake.
-- Inicializar e finalizar libobs corretamente.
-- Exibir no painel o resultado da inicialização e registrar erros em log.
-- Não habilitar ainda gravação ou transmissão.
+### 4. Gravação e transmissão
+- Gravar MKV local.
+- Implementar RTMP com uma única saída.
+- Validar reconexão, encerramento limpo e integridade de arquivo.
+- Nunca registrar chave de transmissão.
 
-### Etapa 3 — vídeo contínuo
-- Criar uma fonte de captura de tela e renderizar no preview Win32.
-- Validar estabilidade, resolução, FPS, uso de CPU/RAM e frames perdidos.
-- Testar em Windows 10 e 11, incluindo máquina com 8 GB de RAM.
+## Critérios de aprovação
 
-### Etapa 4 — recursos progressivos
-- Áudio e mixer.
-- Gravação local MKV.
-- Saída RTMP.
-- Cenas e fontes adicionais.
+- Build reproduzível em CI.
+- Sem dependência de instalação manual de runtimes de desenvolvimento.
+- Pacote de distribuição pequeno e com licenças identificadas.
+- Captura contínua estável.
+- Desempenho medido em PC de 8 GB e CPU antiga.
+- Falhas de hardware tratadas sem congelar a interface.
+- Não declarar compatibilidade com um hardware/Windows sem teste.
 
-## Critérios para aprovar ou abandonar
+## Estado atual
 
-A prova de conceito só será aprovada se:
-- compilar em CI sem depender de instalação manual na máquina do usuário;
-- iniciar e encerrar o motor sem crash ou vazamento observável;
-- carregar somente os módulos e DLLs necessários;
-- permitir captura contínua e preview;
-- permitir redistribuição legal dos binários e dependências;
-- apresentar consumo mensurável compatível com a meta de hardware modesto.
-
-Se a cadeia de build/empacotamento ficar excessivamente pesada, comparar uma alternativa baseada em FFmpeg + APIs nativas do Windows antes de comprometer o produto.
-
-## Fontes consultadas
-
-- OBS Studio — CMake do projeto: https://github.com/obsproject/obs-studio/blob/master/CMakeLists.txt
-- OBS Studio — CMake do libobs: https://github.com/obsproject/obs-studio/blob/master/libobs/CMakeLists.txt
-- OBS Studio — instruções oficiais de build no Windows: https://obsproject.com/wiki/Build-Instructions-For-Windows
-
-## Estado atual do DartStream
-
-O aplicativo ainda é uma fundação Win32 com captura estática de tela por clique. Nenhum componente libobs foi integrado. Os botões de gravação e transmissão continuam desabilitados.
+Nenhum desses componentes está integrado. O DartStream ainda possui somente a fundação Win32 e captura estática experimental. Este documento substitui a proposta anterior de libobs como motor principal.
