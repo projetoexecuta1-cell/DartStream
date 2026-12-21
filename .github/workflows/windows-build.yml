@@ -1,4 +1,4 @@
-name: DartStream Lite Windows build
+name: DartStream Lite Portable Windows build
 on:
   push:
     branches: [main]
@@ -6,6 +6,8 @@ on:
 jobs:
   build-windows:
     runs-on: windows-2022
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -13,12 +15,15 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
-      - name: Build Windows installer
+      - name: Build portable application
         run: npm run dist
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
+      - name: Create portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path "dist/win-unpacked/*" -DestinationPath "dist/DartStream-Lite-Portable.zip" -Force
+      - name: Publish online update release
+        uses: softprops/action-gh-release@v2
         with:
-          name: DartStream-Lite-Windows-Installer
-          path: dist/*.exe
-          if-no-files-found: error
-          retention-days: 30
+          tag_name: portable-${{ github.run_number }}
+          name: DartStream Lite Portable ${{ github.run_number }}
+          make_latest: true
+          files: dist/DartStream-Lite-Portable.zip
