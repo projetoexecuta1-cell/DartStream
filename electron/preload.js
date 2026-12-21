@@ -1,5 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('dartstream', {
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  applyUpdate: () => ipcRenderer.invoke('update:apply'),
   start: target => ipcRenderer.invoke('stream:start', target),
   sendChunk: chunk => ipcRenderer.send('stream:chunk', chunk),
   stop: () => ipcRenderer.invoke('stream:stop'),
