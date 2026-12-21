@@ -22,11 +22,17 @@ function startCompositePreview() {
   screenVideo.play().catch(() => {});
   const draw = () => {
     if (!screenStream) return;
-    const w = screenVideo.videoWidth || 1280;
-    const h = screenVideo.videoHeight || 720;
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    ctx.drawImage(screenVideo, 0, 0, w, h);
-    if (cameraStream && cameraPreview.readyState >= 2) {
+    if (screenVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && screenVideo.videoWidth > 0) {
+      const w = screenVideo.videoWidth;
+      const h = screenVideo.videoHeight;
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      ctx.drawImage(screenVideo, 0, 0, w, h);
+    } else {
+      drawFrame = requestAnimationFrame(draw);
+      return;
+    }
+    const w = canvas.width, h = canvas.height;
+    if (cameraStream && cameraPreview.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && cameraPreview.videoWidth > 0) {
       const cw = Math.round(w * 0.25), ch = Math.round(cw * 9 / 16);
       const x = w - cw - Math.round(w * 0.025), y = h - ch - Math.round(h * 0.025);
       ctx.save();
@@ -37,10 +43,11 @@ function startCompositePreview() {
     }
     drawFrame = requestAnimationFrame(draw);
   };
-  draw();
   canvasStream?.getTracks().forEach(t => t.stop());
   canvasStream = canvas.captureStream(30);
   preview.srcObject = canvasStream;
+  preview.play().catch(() => {});
+  draw();
 }
 
 capture.onclick = async () => {
