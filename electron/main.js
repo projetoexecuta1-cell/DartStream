@@ -19,7 +19,10 @@ app.whenReady().then(() => {
     const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 320, height: 180 } });
     callback({ video: sources[0], audio: 'loopback' });
   }, { useSystemPicker: false });
-  ipcMain.handle('stream:start', (_event, target) => {
+  ipcMain.handle('stream:start', (_event, config) => {
+    const target = config?.url;
+    const videoBitrate = Number(config?.videoBitrate) || 2200;
+    if (typeof target !== 'string' || !/^rtmps?:\/\//i.test(target)) throw new Error('Destino RTMP inválido.');
     if (ffmpeg) throw new Error('Já existe uma transmissão em andamento.');
     const binary = app.isPackaged ? path.join(process.resourcesPath, 'ffmpeg.exe') : require('ffmpeg-static');
     if (!binary) throw new Error('Executável FFmpeg não encontrado.');
@@ -28,7 +31,7 @@ app.whenReady().then(() => {
       '-f', 'webm', '-i', 'pipe:0',
       '-map', '0:v:0', '-map', '0:a:0?',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
-      '-pix_fmt', 'yuv420p', '-r', '30', '-b:v', '2200k', '-maxrate', '2500k', '-bufsize', '5000k',
+      '-pix_fmt', 'yuv420p', '-r', '30', '-b:v', `${videoBitrate}k`, '-maxrate', `${Math.round(videoBitrate * 1.15)}k`, '-bufsize', `${videoBitrate * 2}k`,
       '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
       '-f', 'flv', target
     ];
@@ -45,7 +48,10 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   ipcMain.on('stream:chunk', (_event, buffer) => {
-    if (ffmpeg?.stdin.writable) ffmpeg.stdin.write(Buffer.from(buffer));
+    if (ffmpeg?.stdin.writable) {
+      const writable = ffmpeg.stdin.write(Buffer.from(buffer));
+      if (!writable) win?.webContents.send('stream:backpressure');
+    }
   });
   ipcMain.handle('stream:stop', () => {
     if (ffmpeg) { ffmpeg.stdin.end(); return { ok: true }; }
