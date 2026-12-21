@@ -5,6 +5,8 @@ const go = document.getElementById('go');
 const stop = document.getElementById('stop');
 const statusBox = document.getElementById('status');
 let screenStream = null, micStream = null, mixedStream = null, recorder = null, audioContext = null;
+let chunkQueue = Promise.resolve();
+let isStopping = false;
 
 function status(message) { statusBox.textContent = message; }
 capture.onclick = async () => {
@@ -45,11 +47,24 @@ go.onclick = async () => {
       }
     }
     destination.stream.getAudioTracks().forEach(t => mixedStream.addTrack(t));
-    const started = await window.dartstream.start(target);
+    const bitrate = Number(document.getElementById('quality').value) || 2200;
+    chunkQueue = Promise.resolve();
+    isStopping = false;
+    const started = await window.dartstream.start({ url: target, videoBitrate: bitrate });
     if (!started.ok) throw new Error('Não foi possível iniciar o motor de transmissão.');
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
     recorder = new MediaRecorder(mixedStream, { mimeType: mime, videoBitsPerSecond: Number(document.getElementById('quality').value) * 1000 });
-    recorder.ondataavailable = event => { if (event.data.size) event.data.arrayBuffer().then(buffer => window.dartstream.sendChunk(buffer)); };
+    recorder.ondataavailable = event => {
+      if (event.data.size) chunkQueue = chunkQueue.then(async () => {
+        const buffer = await event.data.arrayBuffer();
+        window.dartstream.sendChunk(buffer);
+      }).catch(error => status('Falha ao enviar trecho de vídeo: ' + error.message));
+    };
+    recorder.onstop = async () => {
+      await chunkQueue;
+      await window.dartstream.stop();
+      isStopping = false;
+    };
     recorder.onerror = event => status('Erro no codificador do navegador: ' + event.error.message);
     recorder.start(1000);
     go.disabled = true; stop.disabled = false; capture.disabled = true;
@@ -57,9 +72,15 @@ go.onclick = async () => {
   } catch (e) { status(e.message); }
 };
 async function stopLive() {
-  if (recorder && recorder.state !== 'inactive') recorder.stop();
-  recorder = null;
-  try { await window.dartstream.stop(); } catch {}
+  if (isStopping) return;
+  isStopping = true;
+  if (recorder && recorder.state !== 'inactive') {
+    recorder.stop();
+    recorder = null;
+  } else {
+    try { await chunkQueue; await window.dartstream.stop(); } catch {}
+    isStopping = false;
+  }
   if (audioContext) { await audioContext.close(); audioContext = null; }
   stop.disabled = true; go.disabled = !screenStream; capture.disabled = false;
   status('Transmissão encerrada.');
