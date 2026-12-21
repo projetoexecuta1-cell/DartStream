@@ -1,158 +1,28 @@
-const preview = document.getElementById('preview');
-const capture = document.getElementById('capture');
-const cameraButton = document.getElementById('camera');
-const cameraPreview = document.getElementById('cameraPreview');
-const micButton = document.getElementById('mic');
-const go = document.getElementById('go');
-const stop = document.getElementById('stop');
-const statusBox = document.getElementById('status');
-let screenStream = null, cameraStream = null, micStream = null, mixedStream = null, recorder = null, audioContext = null;
-let chunkQueue = Promise.resolve();
-let isStopping = false, drawFrame = null, canvasStream = null;
-
-function status(message) { statusBox.textContent = message; }
-
-function startCompositePreview() {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  const screenVideo = document.createElement('video');
-  screenVideo.muted = true;
-  screenVideo.playsInline = true;
-  screenVideo.srcObject = screenStream;
-  screenVideo.play().catch(() => {});
-  const draw = () => {
-    if (!screenStream) return;
-    if (screenVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && screenVideo.videoWidth > 0) {
-      const w = screenVideo.videoWidth;
-      const h = screenVideo.videoHeight;
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      ctx.drawImage(screenVideo, 0, 0, w, h);
-    } else {
-      drawFrame = requestAnimationFrame(draw);
-      return;
-    }
-    const w = canvas.width, h = canvas.height;
-    if (cameraStream && cameraPreview.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && cameraPreview.videoWidth > 0) {
-      const cw = Math.round(w * 0.25), ch = Math.round(cw * 9 / 16);
-      const x = w - cw - Math.round(w * 0.025), y = h - ch - Math.round(h * 0.025);
-      ctx.save();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(x - 3, y - 3, cw + 6, ch + 6);
-      ctx.drawImage(cameraPreview, x, y, cw, ch);
-      ctx.restore();
-    }
-    drawFrame = requestAnimationFrame(draw);
-  };
-  canvasStream?.getTracks().forEach(t => t.stop());
-  canvasStream = canvas.captureStream(30);
-  preview.srcObject = canvasStream;
-  preview.play().catch(() => {});
-  draw();
-}
-
-capture.onclick = async () => {
-  try {
-    screenStream?.getTracks().forEach(t => t.stop());
-    screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
-    startCompositePreview();
-    screenStream.getVideoTracks()[0].addEventListener('ended', stopLive);
-    go.disabled = false;
-    status('Tela selecionada. Você pode ativar a câmera e o microfone.');
-  } catch (e) { status('Captura cancelada ou indisponível: ' + e.message); }
-};
-
-cameraButton.onclick = async () => {
-  try {
-    if (cameraStream) {
-      cameraStream.getTracks().forEach(t => t.stop());
-      cameraStream = null;
-      cameraPreview.srcObject = null;
-      cameraButton.textContent = 'Ativar câmera';
-      status('Câmera desligada.');
-      return;
-    }
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false });
-    cameraPreview.srcObject = cameraStream;
-    await cameraPreview.play();
-    cameraButton.textContent = 'Desligar câmera';
-    status('Câmera ativada. A imagem aparecerá no canto inferior direito da transmissão.');
-  } catch (e) {
-    cameraStream = null;
-    status('Não foi possível acessar a câmera: ' + e.message + '. Verifique as permissões do Windows.');
-  }
-};
-
-micButton.onclick = async () => {
-  try {
-    micStream?.getTracks().forEach(t => t.stop());
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    micButton.textContent = 'Microfone ativado';
-    status('Microfone autorizado.');
-  } catch (e) { status('Não foi possível acessar o microfone: ' + e.message); }
-};
-
-function makeTarget() {
-  const server = document.getElementById('server').value.trim().replace(/\/$/, '');
-  const key = document.getElementById('key').value.trim();
-  if (!server || !key || !/^rtmps?:\/\//i.test(server)) throw new Error('Informe um endereço RTMP/RTMPS válido e a chave.');
-  return server + '/' + key;
-}
-
-go.onclick = async () => {
-  try {
-    if (!screenStream) throw new Error('Selecione uma tela primeiro.');
-    const target = makeTarget();
-    if (!canvasStream) startCompositePreview();
-    mixedStream = new MediaStream([...canvasStream.getVideoTracks()]);
-    audioContext = new AudioContext();
-    const destination = audioContext.createMediaStreamDestination();
-    for (const stream of [screenStream, micStream].filter(Boolean)) {
-      if (stream.getAudioTracks().length) {
-        const source = audioContext.createMediaStreamSource(stream);
-        source.connect(destination);
-      }
-    }
-    destination.stream.getAudioTracks().forEach(t => mixedStream.addTrack(t));
-    const bitrate = Number(document.getElementById('quality').value) || 2200;
-    chunkQueue = Promise.resolve();
-    isStopping = false;
-    const started = await window.dartstream.start({ url: target, videoBitrate: bitrate });
-    if (!started.ok) throw new Error('Não foi possível iniciar o motor de transmissão.');
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : 'video/webm';
-    recorder = new MediaRecorder(mixedStream, { mimeType: mime, videoBitsPerSecond: bitrate * 1000 });
-    recorder.ondataavailable = event => {
-      if (event.data.size) chunkQueue = chunkQueue.then(async () => {
-        const buffer = await event.data.arrayBuffer();
-        window.dartstream.sendChunk(buffer);
-      }).catch(error => status('Falha ao enviar trecho de vídeo: ' + error.message));
-    };
-    recorder.onstop = async () => {
-      await chunkQueue;
-      await window.dartstream.stop();
-      isStopping = false;
-    };
-    recorder.onerror = event => status('Erro no codificador do navegador: ' + event.error.message);
-    recorder.start(1000);
-    go.disabled = true; stop.disabled = false; capture.disabled = true;
-    status('Transmissão iniciada. Confirme o sinal no painel da plataforma.');
-  } catch (e) { status(e.message); }
-};
-
-async function stopLive() {
-  if (isStopping) return;
-  isStopping = true;
-  if (recorder && recorder.state !== 'inactive') {
-    recorder.stop();
-    recorder = null;
-  } else {
-    try { await chunkQueue; await window.dartstream.stop(); } catch {}
-    isStopping = false;
-  }
-  if (audioContext) { await audioContext.close(); audioContext = null; }
-  stop.disabled = true; go.disabled = !screenStream; capture.disabled = false;
-  status('Transmissão encerrada.');
-}
-stop.onclick = stopLive;
-window.dartstream.onEnded(code => { stop.disabled = true; go.disabled = !screenStream; capture.disabled = false; status('O motor de transmissão encerrou (código ' + code + ').'); });
-window.dartstream.onError(message => status('Falha no motor RTMP: ' + message));
-window.dartstream.onLog(message => { if (/error|failed|invalid/i.test(message)) status(message); });
+const canvas=document.getElementById('scene'),ctx=canvas.getContext('2d');
+const capture=document.getElementById('capture'),cameraButton=document.getElementById('camera'),micButton=document.getElementById('mic');
+const go=document.getElementById('go'),stop=document.getElementById('stop'),statusBox=document.getElementById('status'),layersBox=document.getElementById('layers');
+let sources=[],selected=null,screenStream=null,micStream=null,audioContext=null,recorder=null,canvasStream=canvas.captureStream(30),chunkQueue=Promise.resolve(),isStopping=false,raf=null,drag=null;
+function status(m){statusBox.textContent=m}
+function addSource(o){o.id=crypto.randomUUID();o.x=o.x??80;o.y=o.y??60;o.w=o.w??420;o.h=o.h??236;o.crop={l:0,t:0,r:0,b:0};o.visible=true;sources.push(o);selected=o;renderLayers();draw();go.disabled=!sources.some(x=>x.kind==='screen');}
+function renderLayers(){layersBox.innerHTML='';[...sources].reverse().forEach(o=>{const row=document.createElement('div');row.className='layer'+(o===selected?' active':'');const name=document.createElement('span');name.className='name';name.textContent=o.name;name.onclick=()=>{selected=o;renderLayers();draw()};const vis=document.createElement('button');vis.textContent=o.visible?'Ocultar':'Mostrar';vis.onclick=()=>{o.visible=!o.visible;renderLayers();draw()};const del=document.createElement('button');del.textContent='Remover';del.onclick=()=>{if(o.stream)o.stream.getTracks().forEach(t=>t.stop());sources=sources.filter(x=>x!==o);selected=sources.at(-1)||null;renderLayers();draw();go.disabled=!sources.some(x=>x.kind==='screen')};row.append(name,vis,del);layersBox.append(row)})}
+function draw(){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.fillStyle='#080d12';ctx.fillRect(0,0,canvas.width,canvas.height);for(const o of sources){if(!o.visible||!o.el)continue;const sw=o.el.videoWidth||o.el.naturalWidth||canvas.width,sh=o.el.videoHeight||o.el.naturalHeight||canvas.height;const sx=o.crop.l*sw,sy=o.crop.t*sh,sw2=sw*(1-o.crop.l-o.crop.r),sh2=sh*(1-o.crop.t-o.crop.b);try{ctx.drawImage(o.el,sx,sy,sw2,sh2,o.x,o.y,o.w,o.h)}catch{}if(o===selected){ctx.strokeStyle='#36c2b4';ctx.lineWidth=3;ctx.strokeRect(o.x,o.y,o.w,o.h);for(const [x,y] of [[o.x,o.y],[o.x+o.w,o.y],[o.x,o.y+o.h],[o.x+o.w,o.y+o.h]]){ctx.fillStyle='#fff';ctx.fillRect(x-5,y-5,10,10)}}}raf=requestAnimationFrame(draw)}
+function mediaElement(stream){const v=document.createElement('video');v.srcObject=stream;v.muted=true;v.playsInline=true;v.autoplay=true;v.play().catch(()=>{});return v}
+capture.onclick=async()=>{try{const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:30},audio:true});screenStream=stream;const el=mediaElement(stream);addSource({kind:'screen',name:'Captura de tela',stream,el,x:0,y:0,w:1280,h:720});stream.getVideoTracks()[0].addEventListener('ended',()=>{status('Captura de tela encerrada.');go.disabled=!sources.some(x=>x.kind==='screen')});status('Captura de tela adicionada à cena.')}catch(e){status('Falha na captura: '+e.message)}};
+cameraButton.onclick=async()=>{try{const stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},audio:false});const el=mediaElement(stream);addSource({kind:'camera',name:'Webcam',stream,el,x:820,y:440,w:400,h:225});status('Webcam adicionada. Arraste e redimensione na cena.')}catch(e){status('Falha ao abrir webcam: '+e.message)}};
+micButton.onclick=async()=>{try{micStream=await navigator.mediaDevices.getUserMedia({audio:true});micButton.textContent='Microfone ativado';status('Microfone autorizado.')}catch(e){status('Falha no microfone: '+e.message)}};
+document.getElementById('imageSource').onclick=()=>document.getElementById('imageFile').click();
+document.getElementById('mediaSource').onclick=()=>document.getElementById('mediaFile').click();
+document.getElementById('imageFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const el=new Image();el.onload=()=>{addSource({kind:'image',name:f.name,el,x:180,y:100,w:Math.min(800,el.naturalWidth),h:Math.min(450,el.naturalHeight)});status('Imagem/slide adicionado.');};el.src=URL.createObjectURL(f);e.target.value=''};
+document.getElementById('mediaFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const el=document.createElement('video');el.src=URL.createObjectURL(f);el.loop=true;el.muted=false;el.onloadedmetadata=()=>{el.play().catch(()=>{});addSource({kind:'media',name:f.name,el,x:180,y:100,w:640,h:360});status('Mídia adicionada à cena.');};e.target.value=''};
+function point(e){const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left)*canvas.width/r.width,y:(e.clientY-r.top)*canvas.height/r.height}}
+canvas.addEventListener('pointerdown',e=>{const p=point(e);if(!selected||!selected.visible)return;const hit=[...sources].reverse().find(o=>o.visible&&p.x>=o.x&&p.x<=o.x+o.w&&p.y>=o.y&&p.y<=o.y+o.h);if(hit){selected=hit;renderLayers();drag={p,start:{x:hit.x,y:hit.y,w:hit.w,h:hit.h},crop:e.ctrlKey&&e.shiftKey};canvas.setPointerCapture(e.pointerId)}});
+canvas.addEventListener('pointermove',e=>{if(!drag||!selected)return;const p=point(e),dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.crop){selected.crop.l=Math.max(0,Math.min(.85,selected.crop.l+dx/canvas.width));selected.crop.t=Math.max(0,Math.min(.85,selected.crop.t+dy/canvas.height));}else{selected.x=drag.start.x+dx;selected.y=drag.start.y+dy;selected.w=Math.max(80,drag.start.w+dx);selected.h=Math.max(45,drag.start.h+dy)}});
+canvas.addEventListener('pointerup',()=>{drag=null});
+window.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key.toLowerCase()==='r'){e.preventDefault();status('Modo recorte: mantenha CTRL+R e arraste sobre a fonte selecionada.');if(selected)selected.cropMode=true}});
+window.addEventListener('keyup',e=>{if(e.key.toLowerCase()==='r'||e.key==='Control'){if(selected)selected.cropMode=false}});
+function makeTarget(){const server=document.getElementById('server').value.trim().replace(/\/$/,'');const key=document.getElementById('key').value.trim();if(!server||!key||!/^rtmps?:\/\//i.test(server))throw new Error('Informe um endereço RTMP/RTMPS válido e a chave.');return server+'/'+key}
+go.onclick=async()=>{try{if(!sources.some(x=>x.kind==='screen'))throw new Error('Adicione uma captura de tela antes de iniciar.');const target=makeTarget();const bitrate=Number(document.getElementById('quality').value)||2200;const tracks=[];if(screenStream?.getAudioTracks().length)tracks.push(...screenStream.getAudioTracks());if(micStream?.getAudioTracks().length)tracks.push(...micStream.getAudioTracks());if(tracks.length){audioContext=new AudioContext();const dest=audioContext.createMediaStreamDestination();for(const stream of [screenStream,micStream].filter(Boolean)){if(stream?.getAudioTracks().length)audioContext.createMediaStreamSource(stream).connect(dest)}canvasStream.getAudioTracks().forEach(t=>t.stop());canvasStream=canvas.captureStream(30);dest.stream.getAudioTracks().forEach(t=>canvasStream.addTrack(t))}
+const started=await window.dartstream.start({url:target,videoBitrate:bitrate});if(!started.ok)throw new Error('Falha ao iniciar FFmpeg');chunkQueue=Promise.resolve();isStopping=false;recorder=new MediaRecorder(canvasStream,{mimeType:MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')?'video/webm;codecs=vp8,opus':'video/webm',videoBitsPerSecond:bitrate*1000});recorder.ondataavailable=e=>{if(e.data.size)chunkQueue=chunkQueue.then(async()=>window.dartstream.sendChunk(await e.data.arrayBuffer()))};recorder.onstop=async()=>{await chunkQueue;await window.dartstream.stop();isStopping=false};recorder.start(1000);go.disabled=true;stop.disabled=false;status('Transmissão iniciada. Verifique o retorno de vídeo no YouTube Studio.')}catch(e){status(e.message)}};
+async function stopLive(){if(isStopping)return;isStopping=true;if(recorder&&recorder.state!=='inactive'){recorder.stop();recorder=null}else{await window.dartstream.stop();isStopping=false}if(audioContext){await audioContext.close();audioContext=null}stop.disabled=true;go.disabled=!sources.some(x=>x.kind==='screen');status('Transmissão encerrada.')}
+stop.onclick=stopLive;window.dartstream.onEnded(code=>{stop.disabled=true;go.disabled=!sources.some(x=>x.kind==='screen');status('Motor encerrou (código '+code+').')});window.dartstream.onError(m=>status('Falha RTMP: '+m));
+draw();
