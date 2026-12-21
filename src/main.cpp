@@ -120,11 +120,21 @@ HRESULT InitializeCapture() {
 
     DXGI_OUTDUPL_DESC duplicationDesc{};
     g_duplication->GetDesc(&duplicationDesc);
+    // Desktop Duplication normally exposes BGRA8. The preview copy below
+    // assumes four bytes per pixel, so reject unsupported formats explicitly.
+    if (duplicationDesc.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        ShutdownCapture();
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+
     g_frameWidth = duplicationDesc.ModeDesc.Width;
     g_frameHeight = duplicationDesc.ModeDesc.Height;
-    if (!g_frameWidth || !g_frameHeight) {
+    if (!g_frameWidth || !g_frameHeight ||
+        g_frameWidth > static_cast<UINT>(LONG_MAX) ||
+        g_frameHeight > static_cast<UINT>(LONG_MAX) ||
+        static_cast<size_t>(g_frameWidth) > (static_cast<size_t>(-1) / 4)) {
         ShutdownCapture();
-        return E_FAIL;
+        return E_INVALIDARG;
     }
 
     D3D11_TEXTURE2D_DESC desc{};
